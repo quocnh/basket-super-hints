@@ -1,0 +1,17 @@
+% Minimal local copy of the forloop package interface, needed by icml2026.sty.
+% The CTAN forloop package (v3.0, 2006) is a tiny loop macro; this file
+% reimplements its documented \forloop interface so the paper compiles
+% without the full texlive-latex-extra collection installed.
+\NeedsTeXFormat{LaTeX2e}[1995/12/01]
+\ProvidesPackage{forloop}[2006/05/05 v3.0 For Loop]
+\RequirePackage{ifthen}
+% \forloop[step]{counter}{start}{condition}{body}
+% Sets counter to start, then executes body while condition holds,
+% incrementing counter by step after each execution.
+\newcommand{\forloop}[5][1]{%
+  \setcounter{#2}{#3}%
+  \ifthenelse{#4}{#5}{}%
+  \addtocounter{#2}{#1}%
+  \whiledo{#4}{#5\addtocounter{#2}{#1}}%
+}
+\endinput

@@ -1,0 +1,199 @@
+%%%%%%%% ICML 2026 submission — BasketSuperHints %%%%%%%%%%%%%%%%%
+\documentclass{article}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{subcaption}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\newcommand{\theHalgorithm}{\arabic{algorithm}}
+\usepackage{icml2026}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{mathtools}
+\usepackage{amsthm}
+% cleveref omitted: not in the installed TeX collection, and the paper
+% uses plain \ref only.
+\usepackage{algorithm}
+\usepackage{algorithmic}
+
+\theoremstyle{plain}
+\newtheorem{theorem}{Theorem}[section]
+\newtheorem{definition}[theorem]{Definition}
+
+\icmltitlerunning{BasketSuperHints: Household-Aware Superlative Baskets}
+
+\begin{document}
+
+\twocolumn[
+  \icmltitle{BasketSuperHints: Household-Aware Superlative Baskets\\ as Constrained Set Optimisation}
+
+  \begin{icmlauthorlist}
+    \icmlauthor{Quoc Nguyen}{wmt}
+  \end{icmlauthorlist}
+
+  \icmlaffiliation{wmt}{Walmart, United States}
+
+  \icmlcorrespondingauthor{Quoc Nguyen}{}
+
+  \icmlkeywords{Superlative search, grocery search, basket optimisation, survival analysis, LLM hints}
+
+  \vskip 0.3in
+]
+
+\printAffiliationsAndNotice{}
+
+\begin{abstract}
+Superlative queries such as ``best weekly shop'' or ``best basket for taco night for four under \$40'' are usually answered by ranking individual items. We argue this is the wrong decision object: in grocery, \emph{best} is a property of a \emph{basket} for a \emph{household}, not of an item for a query. We present BasketSuperHints, which reframes a superlative query as constrained set optimisation. A large language model (LLM) generates the basket's slot structure and hard constraints (budget, allergen and dietary exclusions, total expected spoilage, no pantry duplicate); a solver, not a ranker, then selects one item per slot, maximising hint-scored utility subject to those constraints. Spoilage enters as a set-level budget, computed from pack size, shelf life, and a household consumption hazard estimated by a survival / accelerated-failure-time model over repurchase intervals with censoring. This yields an \emph{effective price per consumed ounce}---unit price divided by the fraction of the pack the household is expected to finish before expiry---a counterfactual estimand that a purchase-labelled ranker cannot learn. The LLM hint layer is invoked only on the disagreement slice, where semantic hints and computed household features disagree on the top item, so the LLM's contribution is isolated and falsifiable. The paper is a methods paper with a pre-registered evaluation design: the data audit and pilot that would confirm or kill the claim are specified with kill thresholds, and no empirical results are reported yet. Evaluation is pending the author's verification of the underlying data.
+\end{abstract}
+
+\section{Introduction}
+\label{sec:intro}
+
+A shopper who types ``best milk'' into a grocery search box is rarely asking for the single highest-rated carton. They are asking for the best milk \emph{for them}---the right size, at the right price, that will be finished before it spoils---and, increasingly, for the best \emph{basket}: the best weekly shop, the best basket for taco night for four under \$40, the best restock given what is already in the pantry. Existing superlative search treats the first reading and ignores the second. \citet{zhu2025superhints} showed that decomposing superlative words (``best'', ``most popular'') into structured attribute--value hints with an LLM, generated concurrently with retrieval and distilled to a lightweight re-ranker, improves ranking substantially (+10.9 MAP / +5.9 MRR). That work, and the ranking paradigm it extends, answers the question ``which item is best?'' We ask a different question: ``which \emph{basket} is best, for \emph{this household}, under a budget and a spoilage budget?''
+
+Three observations motivate the change of decision object. First, the correct answer depends on the household. A bulk pack that is cheapest per ounce is the best value for a five-person household that finishes it in three days, and a bad buy for a one-person household that throws half of it away: the same query, store and snapshot have opposite correct top-1s for different households. A global, per-query ranking cannot express both answers. Second, spoilage is a property of a set, not of an item. A single item's spoilage risk is a feature; a basket's \emph{total} expected wasted quantity is a constraint that no item-level model can express, and it is the quantity a shopper actually cares about. Third, ranking quality on a list does not measure what the shopper experiences: a top-10 list that double-counts substitutes as complements, blows the budget, or picks two items that spoil on the same day is a bad basket even if every item in it is individually good.
+
+BasketSuperHints makes three contributions. \textbf{(1) A new decision object:} the output of superlative search is a feasible basket (a set), with a feasibility certificate (total cost, expected wasted quantity, earliest expiry) and, when infeasible, the binding constraint and the cheapest relaxation. \textbf{(2) A new estimand:} effective price per \emph{consumed} ounce, identified by a household consumption hazard estimated from repurchase intervals with censoring, which needs no lot-level expiry date and therefore sidesteps the central obstacle to freshness ranking in grocery (Section~\ref{sec:method-hazard}). \textbf{(3) A falsifiable test of the LLM layer:} the LLM is invoked only on the disagreement slice, where semantic hints and computed household features disagree, and the pre-registered evaluation requires the gain to live on that slice (Section~\ref{sec:eval}).
+
+We are explicit about what this paper is not. It is not a claim that per-lot freshness ranking is solved: two identical packs differing only by lot age cannot be distinguished by our method, and that remains a picking problem. It is not a patent claim on any single leg, and it makes no ``first system'' claim: the internal-duplication risk---Walmart's own S2SRec2 basket completion~\cite{s2srec2} and the Sparky occasion basket builder---is the largest single uncertainty in the work, and the audit that would settle it is specified, not assumed. The evaluation design in Section~\ref{sec:eval} is pre-registered with kill thresholds; empirical results are not reported in this version, pending verification of the underlying data by the author.
+
+\section{Related work}
+\label{sec:related}
+
+\paragraph{Superlative hints.} \citet{zhu2025superhints} decompose superlative queries into attribute hints with an LLM and distil them to a re-ranker. \citet{dhole2025superb} study superlative evaluation (SUPERB). We take Zhu's hint decomposition as the parent method and change what it is applied to: from a ranked list to a basket, and from global hints to household-personalised ones. The bulk-perishable trade-off itself---cheapest per ounce is not best if the pack spoils before use---is established guidance (EPA, NIST SP 1181), not a discovery of ours.
+
+\paragraph{Basket and set recommendation.} S2SRec2~\cite{s2srec2} (Walmart, SIGIR eCom'25) does set-to-set basket completion with a Set Transformer and recipe knowledge; StoBasket~\cite{stobasket} does joint stochastic basket editing for margin on Instacart; DualAgent-Rec~\cite{dualagent} does LLM-orchestrated constrained multi-objective recommendation. None of these is superlative \emph{search}: none takes a ``best'' query, none decomposes it into hints, and none constrains the basket by budget, spoilage and pantry state. S2SRec2 is the closest on set structure and, being inside Walmart, the most important internal check (Section~\ref{sec:eval}).
+
+\paragraph{Repurchase timing and survival models.} Kekuda et al.~\cite{kekuda2026} replace per-horizon repurchase classifiers with a single accelerated-failure-time survival model. We use the same estimator family, but for a different estimand: not repurchase \emph{timing} for a recommendation surface, but effective price per consumed ounce for superlative search. Cao et al.~\cite{cao2026} show repurchase cadence is already a featurised, evaluated signal at Walmart, and warn that LLMs as rankers lose to supervised rankers---a warning our design heeds by making the LLM a constraint generator and arbitrator, not a ranker.
+
+\paragraph{Constrained ranking and gating.} Momma et al.~\cite{momma2019} do constrained ranking via an Augmented Lagrangian in LambdaMART; that blocks any claim that single-item constrained optimisation is novel, and we claim it only as a serving rule inside the solver. EvidentialRAG~\cite{evidentialrag} routes on conflict between retrieved passages; Sethi~\cite{sethi2026} bounds how much a gate can gain, by the discordant-and-wrong count---a bound our disagreement audit must pass before any modelling. Verified and abstaining hints are owned by MACS~\cite{macs2026} and Zeng et al.~\cite{zeng2025}; we use them as a guardrail only.
+
+\section{Method}
+\label{sec:method}
+
+\subsection{Problem formulation}
+\label{sec:method-formulation}
+
+A query $q$ arrives with a store $s$, a snapshot time $t$ (the catalog, prices, stock and expiry data as of $t$), and a household profile $h$. The system must return a basket $B$, a set of items, one per slot. A \emph{slot} is a job the basket must do (e.g.\ protein, vegetable, starch), plus a use-by horizon. The LLM generates the slot structure and the hard constraints from $q$ and the session/basket context; a solver selects the items. Formally, let $C_j$ be the candidate items for slot $j$, each with a hint-scored utility $u(q,d,h)$, and let $B$ contain exactly one $d \in C_j$ per slot. The solver maximises $\sum_{d \in B} u(q,d,h)$ subject to:
+\begin{itemize}
+\item \textbf{Hard (never relaxed):} allergen/dietary compatibility from catalog tags only; not expired at serving time; any substitute is a catalog SKU.
+\item \textbf{Soft, relaxed in a logged order:} in stock at this store; days-to-expiry at least the days the household needs to finish the pack; effective unit price at most $1.5\times$ the cheapest effective price in the set; total basket spoilage at most the spoilage budget; total basket cost at most the budget.
+\end{itemize}
+If no candidate satisfies all soft constraints, they are relaxed in that order and the stage reached is labelled. An out-of-stock or expiring item is never surfaced as a purchasable top-1. When the basket is infeasible, the output names the binding constraint and the cheapest relaxation (``no basket under \$30 meets the gluten-free + fresh-fish slots; \$34 does'').
+
+This is not ``rank then filter'': filtering a top-$k$ list cannot recover a feasible set once the top-$k$ has double-counted substitutes as complements, blown the budget, or picked two items that spoil on the same day. The decisive test of the set object is therefore solver-over-GBDT-scores versus GBDT-top-$k$ on basket metrics, not on NDCG@10 (Section~\ref{sec:eval}).
+
+\subsection{Household consumption hazard}
+\label{sec:method-hazard}
+
+For household $h$, SKU $d$, snapshot $t$, define
+\begin{align}
+\text{days\_needed}(h,d) &= \frac{\text{servings\_per\_pack}(d)}{\text{daily\_use}(h,d)}, \\
+\text{days\_available}(d,t) &= \text{days\_to\_expiry}(d,t), \\
+\text{consumable\_fraction}(h,d) &= \mathrm{clip}\!\left(\frac{\text{days\_available}}{\text{days\_needed}},\, 0,\, 1\right), \\
+\text{effective\_unit\_price}(h,d) &= \frac{\text{unit\_price}(d)}{\text{consumable\_fraction}(h,d)}, \\
+\text{spoilage\_risk}(h,d) &= 1 - \text{consumable\_fraction}(h,d).
+\end{align}
+$\text{daily\_use}(h,d)$ is a latent per-(household, item/category) hazard, estimated by a survival / accelerated-failure-time (AFT) model from repurchase intervals with censoring: a household that has not yet repurchased may still do so, and one that never repurchases may have wasted the item or switched. Sources, in priority order: (1) behaviour-estimated from basket/order history---median over the last 3--6 repeat orders, shrunk at least 50\% toward the department mean when $n<3$; (2) household-size tier, if size is known and consent covers it; (3) department default (priors: produce 4 days, dairy 7 days, meat 3 days, to be fitted). The source is always carried as a first-class feature, $\text{horizon\_source} \in \{\text{behaviour\_estimated}, \text{household\_size\_tier}, \text{department\_default}\}$, so the model can down-weight noisier sources and results can be split by it.
+
+Effective price per \emph{consumed} ounce is a counterfactual quantity: expected consumption under a pack size the household has not bought is never observed for that household-item; it is identified by the survival model plus shelf life, not by a ranking label. Purchase-labelled rankers optimise the wrong objective---they reward buying the bulk pack---while this optimises consumed value and waste. The hint is therefore presented as a distribution (effective \$/oz-eaten with an uncertainty interval and $P(\text{waste} > 30\%)$), not a point estimate.
+
+Why this sidesteps the lot problem: pack size, servings, SKU shelf life and price are SKU-level, and the household rate is household-level. No lot field is needed for the ranking to move. Two identical packs differing only by lot age still cannot be distinguished; that remains a picking / first-expired-first-out problem, stated here as a limitation. If shelf life is a category constant and pack sizes do not vary, the freshness signal is still constant and only pack-size personalisation varies; the claim then narrows to ``household value'', not ``freshest''.
+
+\paragraph{Privacy.} Household consumption estimation uses order history. Whether that use is permitted for ranking personalisation, and whether it requires opt-in, is an open question for the author's organisation and legal review, not an assumption of this paper. If consent does not cover it, the behaviour-estimated slice is limited to whatever is permitted.
+
+\subsection{Constrained basket solver}
+\label{sec:method-solver}
+
+The LLM's job is constraint generation: slots and hard constraints from the query and context. The solver's job is feasibility. At serving time we use greedy / Lagrangian set optimisation over hint-scored candidates per slot, not exact mixed-integer programming. Spoilage enters as a set-level budget: total expected wasted quantity $= \sum_{d \in B} (\text{pack quantity}(d) - \text{expected consumption before expiry})$. The output is the basket plus a feasibility certificate (total cost, expected wasted quantity, earliest expiry in the basket).
+
+\subsection{Disagreement-gated LLM arbitration}
+\label{sec:method-gate}
+
+The LLM hint layer---Zhu semantic hints plus superlative interpretation (which unit, which trade-off: per-oz vs per-serving vs per-usable-lb after trim/waste; ``ripe now'' vs ``ripe in days'')---is invoked \emph{only} on the disagreement slice, defined (pre-registered) as any of:
+\begin{itemize}
+\item \textbf{D1} Semantic vs computed top-1 differ (Zhu-only top-1 $\neq$ household-features-only top-1).
+\item \textbf{D2} Household flip: household-features-only top-1 for H-slow (1-person, 25th-percentile rate) $\neq$ top-1 for H-fast (5-person, 75th-percentile) on the same query, store and snapshot (paired counterfactual).
+\item \textbf{D3} Ambiguous superlative: teacher interpretation confidence is low, or two readings (``cheapest per oz'' vs ``cheapest per consumed oz'') imply different top-1s.
+\item \textbf{D4} Bulk-perishable trap present: cheapest-\$/oz candidate has $\text{spoilage\_risk}(h,d) \geq 0.5$ while another has spoilage risk $< 0.2$ and lower effective unit price.
+\end{itemize}
+Elsewhere the computed-features ranker decides. The gate is trained on a meta-label---``which source's top-1 was kept/repurchased on held-out sessions''---not on ranking labels, with doubly-robust / inverse-propensity debiasing for position, price, promo and stock exposure, so ``best'' does not collapse to ``what we already ranked top and therefore sold''.
+
+Why selection, not blending: averaging two disagreeing hint sets produces a hint set neither source endorses (e.g.\ ``premium brand + cheapest per oz''). Disagreement is a property of the query and the two models, not of any item---a pointwise GBDT cannot learn from it. Gate rate (\% of queries gated) is a reported metric: below 10\% means a niche optimisation; above 60\% means the gate is not saving cost.
+
+\subsection{Verified hints as a guardrail}
+\label{sec:method-guardrail}
+
+Every surfaced hint carries provenance ($\text{value}, \text{source\_field}, \text{source\_level}, \text{snapshot\_ts}, \text{store\_id}$); a deterministic verifier recomputes unit price, days-to-expiry and stock from the live snapshot, and on mismatch the claim is dropped or corrected. Abstention rule: if the expiry source is a category constant or missing and the query is a ``freshest'' query, no freshness claim is surfaced; if $\text{horizon\_source} = \text{department\_default}$, the effective price is not presented as personalised. Substitutes are grounded in catalog attributes and allergen tags, never free-text LLM invention, with hard filters before ranking.
+
+Algorithm~\ref{alg:serve} summarises serving.
+
+\begin{algorithm}[t]
+\caption{BasketSuperHints serving}
+\label{alg:serve}
+\begin{algorithmic}
+\REQUIRE Query $q$, store $s$, snapshot $t$, household $h$
+\STATE LLM generates slots and hard constraints from $q$ and basket context
+\STATE Compute household features: $\text{effective\_unit\_price}(h,d)$, $\text{spoilage\_risk}(h,d)$ for candidates
+\STATE Compute Zhu semantic hints; compute household-features-only ranking
+\IF{query is in disagreement slice D1--D4}
+\STATE Invoke LLM arbitration to resolve the superlative interpretation
+\ENDIF
+\STATE Solver selects one item per slot, maximising hint-scored utility subject to hard constraints and the spoilage and cost budgets
+\STATE Verify every surfaced number against the live snapshot; drop or correct mismatches; abstain where provenance is missing
+\STATE \textbf{Return:} Basket, feasibility certificate, and binding constraint / cheapest relaxation if infeasible
+\end{algorithmic}
+\end{algorithm}
+
+\section{Evaluation design}
+\label{sec:eval}
+
+No empirical results are reported in this version. The evaluation below is pre-registered, with kill thresholds fixed before labelling; the author will verify the underlying data before results are added. This section is therefore a design, not a report, and the claims of Section~\ref{sec:method} stand or fall on it.
+
+\subsection{Four cheap tests first}
+
+Before any modelling, four days-scale tests, each able to kill its part outright: (1) a disagreement audit with a Sethi power analysis---the discordant-and-wrong count must be large enough for a paired test to detect a gain; (2) basket-shaped superlative query volume in search logs, plus the internal-duplication check (ask the S2SRec2 owners, Sparky owners, and the expiry-picking estate owners whether constrained basket selection, household-personalised value ranking, disagreement-gated ranking, or a consumption-rate model in ranking already runs); (3) a hazard-variance check---per-household-item repurchase hazard versus a category constant, and whether the inferred rate predicts repurchase/waste out of sample; (4) a 500-query hint-validity check for the abstention layer. If basket-shaped query volume is near zero, the system is an assistant feature, not a search paper, and the paper will say so.
+
+\subsection{Pilot and ablation}
+
+A 200-query pilot, gated on the audit: 50 ``freshest'', 50 ``best value per oz/lb'', 50 ``longest-lasting'', 50 out-of-stock / substitute-seeking queries, across 2--3 stores and 2 weeks, with labels per (query, store, snapshot, candidate, household profile), plus 50 paired household counterfactuals (same query $\times$ store $\times$ snapshot under H-slow vs H-fast). Pre-registered pilot thresholds: household-flip rate $\geq 20\%$ by human label confirms personalisation moves the correct answer; below 10\% kills the ranking claim; Cohen's $\kappa < 0.4$ on the graded label distinction kills the labelling claim.
+
+The full ablation (Table~\ref{tab:arms}) runs on roughly 2--5k snapshot-bound queries, split by snapshot time and store (one store held out entirely). Arms 3 and 4 are kept separate: collapsing them would hide whether the gain came from household features (a feature win) or from the LLM (a hint win). The paper's claim depends on the 5-vs-4 gap, not the 5-vs-3 gap.
+
+\begin{table}[t]
+\caption{Pre-registered ablation arms.}
+\label{tab:arms}
+\centering
+\begin{tabular}{ll}
+\toprule
+Arm & Description \\
+\midrule
+0 & BM25 / dense retriever \\
+1 & Zhu-only (semantic hints, no computed features) \\
+2 & Rules-only (sort by unit price / shelf life) \\
+3 & Computed-features-only, global (no LLM, no household) \\
+4 & Household-features-only (Arm 3 + household features, no LLM) \\
+5 & \textbf{Full BasketSuperHints} (Arm 4 + gated LLM hints) \\
+6a--d & Leave-one-out (substitution, freshness, personalisation, LLM) \\
+7 & Disagreement-only evaluation (Arms 1, 4, 5 on D1--D4 and D2 pairs) \\
+8 & Interaction-out (joint hint replaced by separate components) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Success criteria (all must hold).} Full v2 (Arm 5) beats both Zhu-only (Arm 1) and household-features-only (Arm 4) by a statistically significant margin on MAP on the fresh slices, with the gain \emph{concentrated} on the disagreement slice (Arm 7) and on the paired household-flip cases---not a uniform lift. Proposed bar (prior, to confirm): $\Delta\text{MAP} \geq +3$ points vs Arm 4 on the disagreement slice, $p < 0.05$ paired bootstrap, and $\Delta\text{MAP}$ vs Arm 4 on the non-disagreement slice small ($< +1$ point). On the D2 paired cases, Full v2 picks the human-labelled best-available top-1 for \emph{both} profiles in $\geq 70\%$ of pairs. \textbf{Kill:} Arm 5 ties Arm 4, or wins only on a negligible tail slice, or gains are uniform rather than concentrated on D1--D4. The honest framing then is ``household spoilage-adjusted features improve superlative grocery search; LLM hints add little''---useful internally, not a hint paper.
+
+\paragraph{Metrics beyond MAP/MRR.} Basket completion, cost vs budget, total expected waste / spoilage-risk rate of the top-5, effective-price regret (raw \emph{and} spoilage-adjusted), household-flip accuracy, substitute acceptance, kept/return rate (diagnostic only), allergen/dietary violation rate (\textbf{must be 0}), false-``best'' rate, gate rate and gate precision, hint staleness, and p95 latency.
+
+\section{Limitations and risks}
+
+The binding risk is internal duplication: if S2SRec2 or Sparky already runs constrained basket selection, this becomes a ``first published evaluation'', not a ``first system''. Basket-shaped query volume may be near zero in search logs. The household hazard may be a category constant, the gate may have nothing to arbitrate on, and a GBDT handed the survival-derived effective-price feature may tie the full model on the per-item part---which is why the decisive test is the basket test, not a per-item ranking test. Household-size and consent coverage are unknown until audited, and loose produce has no expiry date. Each of these is a stated audit check with a kill threshold, not a verified fact.
+
+\section{Conclusion}
+
+``Best'' in grocery is a property of a basket for a household, not of an item for a query. BasketSuperHints acts on that observation: an LLM generates the basket's slots and constraints, a solver selects a feasible basket, a household consumption hazard prices each pack by what the household will actually consume, and disagreement-gated arbitration isolates the LLM's contribution where it can be tested. The method is specified, the evaluation is pre-registered with kill thresholds, and the results are pending the author's verification of the data.
+
+\bibliography{references}
+\bibliographystyle{icml2026}
+
+\end{document}

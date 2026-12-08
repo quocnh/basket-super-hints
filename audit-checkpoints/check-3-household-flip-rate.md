@@ -47,3 +47,5 @@ If shelf-life is a category constant *and* pack sizes do not vary, the claim nar
 ## Status
 
 **Awaiting Mark's internal data — no result yet.** No flip rate has been computed and no coverage numbers have been recorded.
+
+**Mark's view (2026-12-07, voice call):** he does not expect a strong spoilage-adjustment signal in the data — shoppers do not appear to change quantities because of spoilage concern. This is a judgement, not a measured outcome; the flip-rate test still needs to be run on order history to confirm or refute it. If the test confirms a near-zero flip rate, the claim narrows to household value / pack-size personalisation, not "freshest".

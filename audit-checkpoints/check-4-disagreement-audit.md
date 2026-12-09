@@ -48,3 +48,7 @@ Discordant-and-wrong pairs are numerous enough to power a paired test; the gate 
 ## Status
 
 **Awaiting Mark's internal data — no result yet.** No disagreement slice has been built and no gate rate has been measured.
+
+## Mark's view (2026-12-09, voice call)
+
+Mark noted that Walmart's ranking people usually talk about **L1 / L2 rankers** — first-stage vs second-stage ranking (a fast filter, then a careful re-rank). That is **not** the same split as check 4's two rankers: one that reads the words (LLM hints) vs one that reads the numbers (computed household features). Mark does not think Walmart has that word-vs-numbers split for baskets today. This is his judgement, not a measured result — the team can still confirm with data whether the two approaches would pick different items in practice. A plain-language explanation of this check, in English and Vietnamese with the milk example, is in `check-4-explained-vietnamese.md`.
